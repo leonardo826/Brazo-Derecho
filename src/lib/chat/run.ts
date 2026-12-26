@@ -1,6 +1,5 @@
 import { chunkGapMs, streamWasStopped, isAbortError, waitChunk } from "@/lib/chat/abort";
 import { executeDesktopRequest } from "@/lib/chat/desktop-task";
-import { CONTADOR_CONVERSATION_ID } from "@/lib/chat/composer-draft";
 import { loadTenantLease } from "@/lib/computer/lease";
 import { APPROVED_PORTAL_NOTE, vaultContext } from "@/lib/chat/accountant";
 import { agentTurnContext } from "@/lib/chat/agent-context";
@@ -394,18 +393,21 @@ export async function* streamChatTurn(input: {
     yield { type: "done" };
     return;
   }
-  const desktop = agent === "ACCOUNTING" ? await executeDesktopRequest({
-    organizationId: input.organizationId,
-    userId: input.actorUserId,
-    conversationId: CONTADOR_CONVERSATION_ID,
-    text,
-    signal: input.signal,
-    agentKind: agent,
-    loadLease: (organizationId) => loadTenantLease(organizationId),
-    reserve: () => reserveDailyTask(input.organizationId),
-    release: (reservationId) => releaseDailyTask(reservationId),
-    log: (fields) => logEvent("chat.computador", fields),
-  }) : { kind: "chat" as const };
+  const surface = chatSurface(agent);
+  const desktop = surface.desktop
+    ? await executeDesktopRequest({
+        organizationId: input.organizationId,
+        userId: input.actorUserId,
+        conversationId: surface.conversationId,
+        text,
+        signal: input.signal,
+        agentKind: agent,
+        loadLease: (organizationId) => loadTenantLease(organizationId),
+        reserve: () => reserveDailyTask(input.organizationId),
+        release: (reservationId) => releaseDailyTask(reservationId),
+        log: (fields) => logEvent("chat.computador", fields),
+      })
+    : { kind: "chat" as const };
   if (desktop.kind === "confirm") {
     const card = await saveConfirmation(saved.threadId, {
       id: "herramienta",
