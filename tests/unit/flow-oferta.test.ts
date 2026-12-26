@@ -217,7 +217,7 @@ describe("oferta publicada en Flow", () => {
       status: "ACTIVE",
       flowSubscriptionId: "sus_vieja",
       amountClp: 47588,
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
     } as never);
 
     await expect(
@@ -242,7 +242,7 @@ describe("oferta publicada en Flow", () => {
       flowSubscriptionId: null,
       mpPreapprovalId: "pre-viejo",
       amountClp: 47588,
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
     } as never);
 
     await expect(
@@ -266,7 +266,7 @@ describe("oferta publicada en Flow", () => {
       flowSubscriptionId: null,
       mpPreapprovalId: null,
       amountClp: null,
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
     } as never);
     call.mockImplementation(async (path: string) => {
       if (path === "plans/get") {
@@ -297,11 +297,11 @@ describe("oferta publicada en Mercado Pago", () => {
       status: "TRIAL",
       mpPreapprovalId: null,
       amountClp: null,
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
     } as never);
     subscriptionUpdate.mockResolvedValue({
       id: "sub-1",
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
       mpPreapprovalId: null,
     } as never);
     vi.mocked(mercadoPagoCall).mockResolvedValue({ id: "pre-1", init_point: "https://example.test/pay" });
@@ -330,7 +330,7 @@ describe("oferta publicada en Mercado Pago", () => {
       status: "ACTIVE",
       mpPreapprovalId: "pre-viejo",
       amountClp: 47588,
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
     } as never);
 
     await expect(
@@ -354,7 +354,7 @@ describe("oferta publicada en Mercado Pago", () => {
       flowSubscriptionId: "sus_vieja",
       mpPreapprovalId: null,
       amountClp: 47588,
-      periodEnd: new Date("2026-12-01T00:00:00.000Z"),
+      periodEnd: new Date("2027-12-01T00:00:00.000Z"),
     } as never);
 
     await expect(

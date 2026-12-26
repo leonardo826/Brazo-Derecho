@@ -6,6 +6,7 @@ import { isPrivateAddress } from "@/lib/computer/private-address";
 import { callMachine, revalidatePin, type LookupImpl } from "@/lib/computer/transport";
 import { decryptSecret, encryptSecret, readMasterKey, type VaultEnv } from "@/lib/credentials/crypto";
 import { usableLease, type LeaseState } from "@/lib/chat/desktop-task";
+import { computerEnabledForOrg, type ComputerFlagEnv } from "@/lib/computer/flag";
 import { Prisma } from "@/lib/prisma";
 import { prisma } from "@/lib/prisma";
 
@@ -143,13 +144,26 @@ async function attest(origin: string, pin: string, token: string, machineId: str
   return acceptHandshake({ token, nonce, machineId, host, body: parsed });
 }
 
-async function organizationOpen(organizationId: string) {
+/**
+ * Una empresa suspendida no usa el computador.
+ * Entra si está en COMPUTER_ENABLED_ORGS con el flag encendido, o si es isQa
+ * (cuentas sintéticas de prueba). Una empresa real no necesita isQa.
+ */
+export async function organizationMayUseComputer(
+  organizationId: string,
+  env: ComputerFlagEnv = process.env,
+) {
   const organization = await prisma.organization.findUnique({
     where: { id: organizationId },
     select: { suspendedAt: true, isQa: true },
   });
-  if (!organization || organization.suspendedAt || !organization.isQa) return false;
-  return true;
+  if (!organization || organization.suspendedAt) return false;
+  if (organization.isQa === true) return true;
+  return computerEnabledForOrg(organizationId, env);
+}
+
+async function organizationOpen(organizationId: string, env: ComputerFlagEnv = process.env) {
+  return organizationMayUseComputer(organizationId, env);
 }
 
 function uniqueConflict(error: unknown) {
@@ -160,14 +174,14 @@ function uniqueConflict(error: unknown) {
   return "conflicto" as const;
 }
 
-export async function enrollComputerLease(input: LeaseInput, env: VaultEnv = process.env, options: Options = {}) {
+export async function enrollComputerLease(input: LeaseInput, env: VaultEnv & ComputerFlagEnv = process.env, options: Options = {}) {
   const token = input.token.trim();
   const machineId = input.machineId.trim();
   if (!operatorOk(input.operatorId)) return { ok: false as const, error: "operador" as const };
   if (token.length < 16 || token.length > 200) return { ok: false as const, error: "datos" as const };
   if (!/^[A-Za-z0-9_-]{4,80}$/.test(machineId)) return { ok: false as const, error: "datos" as const };
   if (!(await manager(input.organizationId, input.actorUserId))) return { ok: false as const, error: "permiso" as const };
-  if (!(await organizationOpen(input.organizationId))) return { ok: false as const, error: "suspendida" as const };
+  if (!(await organizationOpen(input.organizationId, env))) return { ok: false as const, error: "suspendida" as const };
   const target = await endpointAllowed(input.endpoint, options);
   if (!target) return { ok: false as const, error: "datos" as const };
   let attested = false;
@@ -275,13 +289,9 @@ export async function revokeComputerLease(input: { organizationId: string; opera
   return { ok: true as const, leaseEpoch: saved };
 }
 
-export async function loadTenantLease(organizationId: string, env: VaultEnv = process.env, options: Options = {}): Promise<LeaseState> {
+export async function loadTenantLease(organizationId: string, env: VaultEnv & ComputerFlagEnv = process.env, options: Options = {}): Promise<LeaseState> {
   try {
-    const organization = await prisma.organization.findUnique({
-      where: { id: organizationId },
-      select: { suspendedAt: true, isQa: true },
-    });
-    if (!organization || organization.suspendedAt || !organization.isQa) return { state: "ausente" };
+    if (!(await organizationMayUseComputer(organizationId, env))) return { state: "ausente" };
     const row = await prisma.computer.findUnique({ where: { clientId: organizationId } });
     if (!row) return { state: "ausente" };
     const gate = leaseGate(row.status);

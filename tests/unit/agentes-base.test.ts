@@ -11,10 +11,10 @@ import { historyWhere } from "@/lib/chat/history";
 import { closeDeliverable, LIMIT_NOTE, replyPace } from "@/lib/chat/pace";
 
 describe("base compartida de los agentes", () => {
-  test("marketing y atención usan el mismo motor, con su cupo y sin el computador", () => {
+  test("marketing, atención y contador usan el mismo motor, con su cupo y el computador", () => {
     expect(isChatAgent("QUOTES")).toBe(false);
-    expect(chatSurface("MARKETING")).toMatchObject({ metric: "TEXTS", desktop: false, conversationId: "marketing" });
-    expect(chatSurface("WHATSAPP")).toMatchObject({ metric: "RESPONSES", desktop: false, conversationId: "whatsapp" });
+    expect(chatSurface("MARKETING")).toMatchObject({ metric: "TEXTS", desktop: true, conversationId: "marketing" });
+    expect(chatSurface("WHATSAPP")).toMatchObject({ metric: "RESPONSES", desktop: true, conversationId: "whatsapp" });
     expect(chatSurface("ACCOUNTING").desktop).toBe(true);
     expect(chatSurface("MARKETING").suggestions.length).toBeGreaterThan(0);
     expect(chatSurface("WHATSAPP").suggestions.length).toBeGreaterThan(0);
