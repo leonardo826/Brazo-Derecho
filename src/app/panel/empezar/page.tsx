@@ -5,8 +5,9 @@ import { CsrfField } from "@/components/csrf-field";
 import { Flash } from "@/components/flash";
 import { PaymentProviderField } from "@/components/payment-provider-field";
 import { AGENT_CATALOG, AGENT_ORDER, isAgentId, type AgentId } from "@/lib/catalog";
-import { flowIsTestMode, mercadoPagoIsTestMode } from "@/lib/payments/mode";
+import { defaultPaymentProvider, flowIsTestMode, mercadoPagoIsPreferred, mercadoPagoIsTestMode } from "@/lib/payments/mode";
 import { formatClp } from "@/lib/format";
+import { preapprovalPayerEmail } from "@/lib/mercadopago/checkout";
 import { prisma } from "@/lib/prisma";
 import { firstParam } from "@/lib/search";
 import { requireSession } from "@/lib/session";
@@ -121,9 +122,23 @@ export default async function OnboardingPage({
               <p className="muted">
                 Elige con qué medio vas a pagar el plan. Con Mercado Pago registras tu tarjeta ahora, pero el primer cobro se hace al terminar los {TRIAL_DAYS} días de prueba. Si cancelas antes, no se cobra.
               </p>
+              {mercadoPagoIsPreferred() ? (
+                <>
+                  <p>
+                    El pago usará esta cuenta como pagador: <strong>{preapprovalPayerEmail(session.email)}</strong>
+                  </p>
+                  <p className="muted">
+                    En la app de Mercado Pago entra con una cuenta compradora distinta de la cuenta vendedora.
+                  </p>
+                </>
+              ) : null}
               <form action={activateTrialAction} className="stack">
                 <CsrfField />
-                <PaymentProviderField flowTest={flowIsTestMode()} mercadoPagoTest={mercadoPagoIsTestMode()} />
+                <PaymentProviderField
+                  flowTest={flowIsTestMode()}
+                  mercadoPagoTest={mercadoPagoIsTestMode()}
+                  defaultProvider={defaultPaymentProvider()}
+                />
                 <input type="hidden" name="agent" value={agent} />
                 <input type="hidden" name="back" value={HREF[agent]} />
                 <input type="hidden" name="guia" value="1" />

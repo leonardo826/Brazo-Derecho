@@ -13,7 +13,43 @@ import { assertBillableOrganization } from "@/lib/qa-account";
 import { iabotChargeClp } from "@/lib/subscription";
 import { beginTrialIfIdle, hasOpenActiveContract } from "@/lib/trial-guard";
 
-type PreapprovalResponse = { id?: string | number; init_point?: string };
+type PreapprovalResponse = { id?: string | number; init_point?: string; status?: string };
+
+type CheckoutResult = "created" | "resumed_pending" | "recreated_after_cancel" | "already_authorized" | "error";
+
+function logCheckout(agent: AgentId, result: CheckoutResult, extra: { status?: number; error?: string } = {}) {
+  logEvent("mercadopago.checkout", {
+    agent,
+    result,
+    ...(extra.status != null ? { status: extra.status } : {}),
+    ...(extra.error ? { error: extra.error } : {}),
+  });
+}
+
+function readText(value: unknown) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function preapprovalStatus(value: unknown) {
+  return readText(value).toLowerCase();
+}
+
+function isCancelledPreapproval(status: string) {
+  return status === "cancelled" || status === "canceled" || status === "expired";
+}
+
+async function readExistingPreapproval(preapprovalId: string, fetchImpl: typeof fetch) {
+  try {
+    return await mercadoPagoCall<PreapprovalResponse>(
+      `/preapproval/${encodeURIComponent(preapprovalId)}`,
+      { method: "GET" },
+      fetchImpl,
+    );
+  } catch (error) {
+    if (error instanceof MercadoPagoApiError && error.status === 404) return null;
+    throw error;
+  }
+}
 
 export function preapprovalPayerEmail(signedInEmail: string) {
   const override = process.env.MERCADOPAGO_TEST_PAYER_EMAIL?.trim() ?? "";
@@ -66,67 +102,112 @@ export async function startMercadoPagoSubscription(
   },
   fetchImpl: typeof fetch = fetch,
 ) {
-  await assertBillableOrganization(input.organizationId);
-  if (!mercadoPagoIsConfigured()) throw new MercadoPagoApiError("Mercado Pago no está configurado", 503);
-  // El cobro es el precio bruto de la vitrina, no el monto que haya pasado quien llama.
-  const amountClp = iabotChargeClp();
-  if (!Number.isInteger(amountClp) || amountClp <= 0) {
-    throw new MercadoPagoApiError("Monto inválido", 400);
-  }
-  const now = input.now ?? new Date();
-  const plan = planFor(input.agent);
-  if (await hasOpenActiveContract({ organizationId: input.organizationId, agent: input.agent, now })) {
-    throw new MercadoPagoApiError("Ya hay una suscripción activa. No se reemplaza ni se cambia el monto.", 409);
-  }
-  const current = await prisma.subscription.findUnique({
-    where: { organizationId_agent: { organizationId: input.organizationId, agent: input.agent } },
-  });
-  if (current?.mpPreapprovalId && current.status !== "CANCELED" && current.status !== "EXPIRED") {
-    throw new MercadoPagoApiError("Ya hay una suscripción de Mercado Pago. No se reemplaza ni se cambia el monto.", 409);
-  }
-  await beginTrialIfIdle({ organizationId: input.organizationId, agent: input.agent, now });
-  const subscription = await prisma.subscription.update({
-    where: { organizationId_agent: { organizationId: input.organizationId, agent: input.agent } },
-    data: {
-      provider: "MERCADOPAGO",
-      amountClp,
-      mpPayerEmail: input.payerEmail,
-    },
-  });
-  const previousId = subscription.mpPreapprovalId;
-  const created = await mercadoPagoCall<PreapprovalResponse>(
-    "/preapproval",
-    {
-      method: "POST",
-      body: buildPreapprovalPayload({
-        subscriptionId: subscription.id,
-        payerEmail: input.payerEmail,
-        reason: plan.name,
-        amountClp,
-        firstChargeAt: subscription.periodEnd,
-      }),
-    },
-    fetchImpl,
-  );
-  const preapprovalId = created.id != null ? String(created.id).trim() : "";
-  const redirectUrl = typeof created.init_point === "string" ? created.init_point.trim() : "";
-  if (!preapprovalId || !redirectUrl) throw new MercadoPagoApiError("Mercado Pago no entregó el checkout", 502);
-  await prisma.subscription.update({
-    where: { id: subscription.id },
-    data: { mpPreapprovalId: preapprovalId },
-  });
-  if (previousId && previousId !== preapprovalId) {
-    try {
-      await mercadoPagoCall(
-        `/preapproval/${encodeURIComponent(previousId)}`,
-        { method: "PUT", body: { status: "cancelled" } },
-        fetchImpl,
-      );
-    } catch {
-      logEvent("mercadopago.preapproval", { status: 502, reason: "cancelar_anterior" });
+  try {
+    await assertBillableOrganization(input.organizationId);
+    if (!mercadoPagoIsConfigured()) throw new MercadoPagoApiError("Mercado Pago no está configurado", 503);
+    // El cobro es el precio bruto de la vitrina, no el monto que haya pasado quien llama.
+    const amountClp = iabotChargeClp();
+    if (!Number.isInteger(amountClp) || amountClp <= 0) {
+      throw new MercadoPagoApiError("Monto inválido", 400);
     }
+    const now = input.now ?? new Date();
+    const plan = planFor(input.agent);
+    if (await hasOpenActiveContract({ organizationId: input.organizationId, agent: input.agent, now })) {
+      logCheckout(input.agent, "already_authorized");
+      throw new MercadoPagoApiError("Ya hay una suscripción activa. No se reemplaza ni se cambia el monto.", 409);
+    }
+    const current = await prisma.subscription.findUnique({
+      where: { organizationId_agent: { organizationId: input.organizationId, agent: input.agent } },
+    });
+    let recreateAfterCancel = false;
+    if (current?.mpPreapprovalId) {
+      const existing = await readExistingPreapproval(current.mpPreapprovalId, fetchImpl);
+      if (existing) {
+        const status = preapprovalStatus(existing.status);
+        const initPoint = readText(existing.init_point);
+        if (status === "authorized") {
+          logCheckout(input.agent, "already_authorized");
+          throw new MercadoPagoApiError(
+            "Ya hay una suscripción de Mercado Pago. No se reemplaza ni se cambia el monto.",
+            409,
+          );
+        }
+        if (status === "pending" && initPoint) {
+          await prisma.subscription.update({
+            where: { id: current.id },
+            data: {
+              provider: "MERCADOPAGO",
+              amountClp,
+              mpPayerEmail: input.payerEmail,
+            },
+          });
+          logCheckout(input.agent, "resumed_pending");
+          return initPoint;
+        }
+        recreateAfterCancel = isCancelledPreapproval(status) || status === "pending" || status === "paused" || !status;
+        if (!recreateAfterCancel) {
+          logCheckout(input.agent, "already_authorized");
+          throw new MercadoPagoApiError(
+            "Ya hay una suscripción de Mercado Pago. No se reemplaza ni se cambia el monto.",
+            409,
+          );
+        }
+      } else {
+        recreateAfterCancel = true;
+      }
+    }
+    await beginTrialIfIdle({ organizationId: input.organizationId, agent: input.agent, now });
+    const subscription = await prisma.subscription.update({
+      where: { organizationId_agent: { organizationId: input.organizationId, agent: input.agent } },
+      data: {
+        provider: "MERCADOPAGO",
+        amountClp,
+        mpPayerEmail: input.payerEmail,
+      },
+    });
+    const previousId = subscription.mpPreapprovalId;
+    const created = await mercadoPagoCall<PreapprovalResponse>(
+      "/preapproval",
+      {
+        method: "POST",
+        body: buildPreapprovalPayload({
+          subscriptionId: subscription.id,
+          payerEmail: input.payerEmail,
+          reason: plan.name,
+          amountClp,
+          firstChargeAt: subscription.periodEnd,
+        }),
+      },
+      fetchImpl,
+    );
+    const preapprovalId = created.id != null ? String(created.id).trim() : "";
+    const redirectUrl = readText(created.init_point);
+    if (!preapprovalId || !redirectUrl) throw new MercadoPagoApiError("Mercado Pago no entregó el checkout", 502);
+    await prisma.subscription.update({
+      where: { id: subscription.id },
+      data: { mpPreapprovalId: preapprovalId },
+    });
+    if (previousId && previousId !== preapprovalId) {
+      try {
+        await mercadoPagoCall(
+          `/preapproval/${encodeURIComponent(previousId)}`,
+          { method: "PUT", body: { status: "cancelled" } },
+          fetchImpl,
+        );
+      } catch {
+        logEvent("mercadopago.preapproval", { status: 502, reason: "cancelar_anterior" });
+      }
+    }
+    logCheckout(input.agent, recreateAfterCancel ? "recreated_after_cancel" : "created");
+    return redirectUrl;
+  } catch (error) {
+    if (error instanceof MercadoPagoApiError && error.status === 409) throw error;
+    logCheckout(input.agent, "error", {
+      status: error instanceof MercadoPagoApiError ? error.status : undefined,
+      error: error instanceof MercadoPagoApiError ? "mercadopago_api" : "error",
+    });
+    throw error;
   }
-  return redirectUrl;
 }
 
 export async function cancelMercadoPagoSubscription(
