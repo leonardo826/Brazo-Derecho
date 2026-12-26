@@ -324,6 +324,13 @@ describe("contrato del computador en el chat", () => {
     await run("Usa el computador y abre https://example.com", { agentKind: "MARKETING", loadLease, fetchImpl });
     const kinds = seen.map((item) => (JSON.parse(item.body) as { agentKind: string }).agentKind);
     expect(kinds).toEqual(["ACCOUNTING", "MARKETING"]);
+    resetDesktopIntent();
+    await run("Usa el computador y abre https://example.com", { agentKind: "WHATSAPP", loadLease, fetchImpl });
+    expect(seen.map((item) => (JSON.parse(item.body) as { agentKind: string }).agentKind)).toEqual([
+      "ACCOUNTING",
+      "MARKETING",
+      "WHATSAPP",
+    ]);
     expect(seen[0].body).not.toBe(seen[1].body);
     expect(seen[0].headers["x-iabot-signature"]).not.toBe(seen[1].headers["x-iabot-signature"]);
     for (const item of seen) {

@@ -245,7 +245,7 @@ describe("cuenta QA", () => {
   test("la empresa de prueba no suma uso a propósito; una normal sí y la barra del panel lo muestra", async () => {
     expect(recordsBillingUsage(true)).toBe(false);
     const normal = await makeOrg("cliente-panel", false);
-    const now = new Date("2026-11-15T15:00:00.000Z");
+    const now = new Date();
     await prisma.$transaction(async (tx) => {
       const reserved = await reserveUsage(tx, {
         organizationId: normal.organizationId,
