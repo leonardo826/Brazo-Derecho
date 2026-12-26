@@ -78,6 +78,8 @@ Tiene que responder 401.
 
 En un puesto con el repo, `DATABASE_URL` y `CREDENTIALS_MASTER_KEY`. La empresa no puede estar suspendida. Una empresa real entra si `COMPUTER_FEATURE_ENABLED=true` y su id está en `COMPUTER_ENABLED_ORGS`; no hace falta marcarla `isQa`. Las cuentas sintéticas `isQa` siguen pudiendo enrolarse para las pruebas. Quien enrola es dueño (`OWNER`) o un admin de plataforma (`ADMIN_EMAILS`). Para asignar un VPS a una empresa real, sin marcar `isQa`, usa `scripts/enroll-org-computer.ts`.
 
+En Vercel, `DATABASE_URL` y `CREDENTIALS_MASTER_KEY` no se pueden bajar al puesto. El build corre `scripts/computer-enroll.ts` después de `qa-enroll` y antes de `next build`. Solo actúa si están las cuatro variables no vacías: `COMPUTER_ENROLL_ORG_ID`, `COMPUTER_ENROLL_MACHINE_ID`, `COMPUTER_ENROLL_BASE_URL` y `COMPUTER_LEASE_TOKEN`. Si falta alguna, no toca la base y el deploy sigue. Usa la misma lógica que `src/lib/computer/org-enroll.ts` con reasignación desde una empresa `isQa`, deja el arriendo en `RUNNING` y `ComputerPower` en `READY`, y no marca `isQa`. Si esa empresa ya tiene ese `machineId`, confirma el arriendo y no falla el build. El log solo dice `computer-enroll orgId=... machineId=... OK` o `ERROR`. No imprime el token, la URL de la base ni la llave de la bóveda.
+
 ```sql
 select u.id as user_id, o.id as organization_id
 from "User" u
