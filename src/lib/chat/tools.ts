@@ -18,6 +18,12 @@ export function messageNamesSite(text: string) {
   return SITE.test(text);
 }
 
+/** Charla simple no busca. Un dato vigente, un pedido de fuente o un sitio nombrado sí. */
+export function turnWebSearch(agent: ChatAgentId, pace: { webSearch: boolean }, text: string) {
+  if (!chatSurface(agent).webSearch) return false;
+  return pace.webSearch || messageNamesSite(text);
+}
+
 export function messageAsksImage(text: string) {
   return IMAGE_ASK.test(text);
 }

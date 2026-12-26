@@ -8,13 +8,18 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: () => {}, push: () => {}, replace: () => {} }),
 }));
 
+type SpeechPiece = { transcript: string };
+type SpeechResult = SpeechPiece[] & { isFinal?: boolean };
+
 type FakeEngine = {
   lang: string;
   aborted: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  stopped: boolean;
+  onresult: ((event: { results: SpeechResult[] }) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
+  stop: () => void;
   abort: () => void;
 };
 
@@ -24,7 +29,10 @@ const tracks: FakeTrack[] = [];
 const grants: Array<(stream: { getTracks: () => FakeTrack[] }) => void> = [];
 let denyMic = false;
 let deferMic = false;
+let speechFails = false;
+let recorderMime = "audio/webm";
 let sttBody: { ok?: boolean; texto?: string; fallback?: boolean; error?: string } = { ok: true, texto: "nota de voz" };
+const uploads: { name: string; type: string }[] = [];
 
 type FakeTrack = { stopped: boolean; stop: () => void };
 
@@ -39,12 +47,19 @@ function makeTrack() {
   return track;
 }
 
+function spoken(transcript: string, isFinal = true): SpeechResult {
+  const result = [{ transcript }] as SpeechResult;
+  result.isFinal = isFinal;
+  return result;
+}
+
 class FakeRecorder {
   state = "inactive";
-  mimeType = "audio/webm";
+  mimeType = recorderMime;
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
-  constructor() {
+  constructor(_stream?: unknown, options?: { mimeType?: string }) {
+    this.mimeType = options?.mimeType || recorderMime;
     recorders.push(this);
   }
   start() {
@@ -54,23 +69,31 @@ class FakeRecorder {
     this.state = "inactive";
   }
   finish() {
-    this.ondataavailable?.({ data: new Blob(["audio"], { type: "audio/webm" }) });
+    this.ondataavailable?.({ data: new Blob(["audio"], { type: this.mimeType }) });
     this.onstop?.();
   }
-  static isTypeSupported() {
-    return true;
+  static isTypeSupported(mime: string) {
+    if (recorderMime === "audio/mp4") return mime === "audio/mp4";
+    return mime === "audio/webm" || mime === "audio/webm;codecs=opus";
   }
 }
 
 class FakeRecognition implements FakeEngine {
   lang = "";
   interimResults = false;
+  continuous = false;
   aborted = false;
+  stopped = false;
   onresult: FakeEngine["onresult"] = null;
   onerror: FakeEngine["onerror"] = null;
   onend: FakeEngine["onend"] = null;
   start() {
+    if (speechFails) throw new Error("start");
     engines.push(this);
+  }
+  stop() {
+    this.stopped = true;
+    this.onend?.();
   }
   abort() {
     this.aborted = true;
@@ -94,16 +117,23 @@ describe("micrófono del Contador", () => {
     engines.length = 0;
     recorders.length = 0;
     fetches.length = 0;
+    uploads.length = 0;
     denyMic = false;
     deferMic = false;
+    speechFails = false;
+    recorderMime = "audio/webm";
     grants.length = 0;
     tracks.length = 0;
     sttBody = { ok: true, texto: "nota de voz" };
     vi.stubGlobal("SpeechRecognition", FakeRecognition);
     vi.stubGlobal("MediaRecorder", FakeRecorder);
-    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       fetches.push(url);
+      if (url.includes("/api/voz/stt") && init?.body instanceof FormData) {
+        const audio = init.body.get("audio");
+        if (audio instanceof File) uploads.push({ name: audio.name, type: audio.type });
+      }
       const body = url.includes("/api/voz/stt") ? sttBody : {};
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
     });
@@ -133,7 +163,11 @@ describe("micrófono del Contador", () => {
     vi.unstubAllGlobals();
   });
 
-  function render(voice: "navegador" | "xai" = "navegador") {
+  function render(voice: "navegador" | "xai" = "navegador", speech = true) {
+    if (!speech) {
+      vi.stubGlobal("SpeechRecognition", undefined);
+      vi.stubGlobal("webkitSpeechRecognition", undefined);
+    }
     const node: ReactNode = createElement(AgentChat, { open: true, messages: [], used: 0, limit: 200, voice });
     act(() => root.render(node));
   }
@@ -166,7 +200,7 @@ describe("micrófono del Contador", () => {
     });
     await flush();
     expect(engines).toHaveLength(1);
-    expect(engines[0]?.aborted).toBe(true);
+    expect(engines[0]?.stopped).toBe(true);
     expect(composer().value).toBe("borrador");
     expect(fetches).toEqual([]);
     expect(host.textContent).not.toContain("No pude usar el micrófono");
@@ -203,18 +237,42 @@ describe("micrófono del Contador", () => {
     expect(fetches).toEqual([]);
   });
 
-  test("al desmontar se aborta y un resultado tardío no escribe ni reintenta", async () => {
+  test("al desmontar se cierra y un resultado tardío no escribe ni reintenta", async () => {
     render();
     await act(async () => {
       mic().click();
     });
     const late = engines[0]?.onresult;
     act(() => root.unmount());
-    expect(engines[0]?.aborted).toBe(true);
-    late?.({ results: [[{ transcript: "tarde" }]] });
+    expect(engines[0]?.stopped || engines[0]?.aborted).toBe(true);
+    late?.({ results: [spoken("tarde")] });
     await flush();
     expect(engines).toHaveLength(1);
     expect(fetches).toEqual([]);
+  });
+
+  test("un parcial se ve en vivo y el final queda al detener", async () => {
+    render("xai");
+    writeDraft("borrador");
+    await act(async () => {
+      mic().click();
+    });
+    const engine = engines[0];
+    await act(async () => {
+      engine?.onresult?.({ results: [spoken("IVA", false)] });
+    });
+    expect(composer().value).toBe("borrador IVA");
+    await act(async () => {
+      engine?.onresult?.({ results: [spoken("IVA del mes", true)] });
+    });
+    expect(composer().value).toBe("borrador IVA del mes");
+    await act(async () => {
+      mic().click();
+    });
+    await flush();
+    expect(composer().value).toContain("IVA del mes");
+    expect(fetches.filter((url) => url.includes("/api/voz/stt"))).toEqual([]);
+    expect(fetches.some((url) => url.includes("/api/chat"))).toBe(false);
   });
 
   test("un resultado queda y el cierre tardío no lo borra", async () => {
@@ -223,16 +281,16 @@ describe("micrófono del Contador", () => {
       mic().click();
     });
     const engine = engines[0];
-    const onend = engine?.onend;
-    const onerror = engine?.onerror;
     await act(async () => {
-      engine?.onresult?.({ results: [[{ transcript: "IVA del mes" }]] });
+      engine?.onresult?.({ results: [spoken("IVA del mes")] });
+    });
+    await act(async () => {
+      mic().click();
     });
     await flush();
     expect(composer().value).toContain("IVA del mes");
-    expect(engine?.onresult).toBeNull();
-    onend?.();
-    onerror?.({ error: "not-allowed" });
+    engine?.onend?.();
+    engine?.onerror?.({ error: "not-allowed" });
     await flush();
     expect(composer().value).toContain("IVA del mes");
     expect(engines).toHaveLength(1);
@@ -249,18 +307,18 @@ describe("micrófono del Contador", () => {
     });
     await flush();
     expect(engines).toHaveLength(2);
-    expect(engines[0]?.aborted).toBe(true);
-    expect(engines[1]?.aborted).toBe(false);
+    expect(engines[0]?.stopped).toBe(true);
+    expect(engines[1]?.stopped).toBe(false);
     await act(async () => {
       mic().click();
     });
-    expect(engines[1]?.aborted).toBe(true);
+    expect(engines[1]?.stopped).toBe(true);
     expect(engines).toHaveLength(2);
     expect(fetches).toEqual([]);
   });
 
-  test("en xAI, parar entrega el audio y no envía el chat", async () => {
-    render("xai");
+  test("sin Web Speech, el servidor transcribe y no envía el chat", async () => {
+    render("xai", false);
     writeDraft("borrador");
     await act(async () => {
       mic().click();
@@ -280,10 +338,39 @@ describe("micrófono del Contador", () => {
     expect(fetches.some((url) => url.includes("/api/chat"))).toBe(false);
     expect(composer().value).toContain("borrador");
     expect(composer().value).toContain("nota de voz");
+    expect(uploads[0]?.name).toBe("nota.webm");
+  });
+
+  test("si MediaRecorder solo acepta mp4, el archivo sale como nota.mp4", async () => {
+    recorderMime = "audio/mp4";
+    render("xai", false);
+    await act(async () => {
+      mic().click();
+    });
+    await flush();
+    expect(recorders[0]?.mimeType).toBe("audio/mp4");
+    await act(async () => {
+      mic().click();
+      recorders[0]?.finish();
+    });
+    await flush();
+    expect(uploads[0]).toEqual({ name: "nota.mp4", type: "audio/mp4" });
+  });
+
+  test("si el motor en vivo no arranca, cae al servidor", async () => {
+    speechFails = true;
+    render("xai");
+    await act(async () => {
+      mic().click();
+    });
+    await flush();
+    expect(engines).toHaveLength(0);
+    expect(recorders).toHaveLength(1);
+    expect(recorders[0]?.state).toBe("recording");
   });
 
   test("el onstop viejo, retenido, no suelta la sesión nueva ni deja pistas abiertas", async () => {
-    render("xai");
+    render("xai", false);
     await act(async () => {
       mic().click();
     });
@@ -333,7 +420,7 @@ describe("micrófono del Contador", () => {
 
   test("un permiso que llega después de parar cierra las pistas y no graba", async () => {
     deferMic = true;
-    render("xai");
+    render("xai", false);
     await act(async () => {
       mic().click();
     });
@@ -356,7 +443,7 @@ describe("micrófono del Contador", () => {
 
   test("dos permisos resueltos al revés no dejan la primera captura viva", async () => {
     deferMic = true;
-    render("xai");
+    render("xai", false);
     await act(async () => {
       mic().click();
     });
@@ -387,7 +474,7 @@ describe("micrófono del Contador", () => {
 
   test("inicio, parar y desmontar no dejan pistas colgadas", async () => {
     deferMic = true;
-    render("xai");
+    render("xai", false);
     await act(async () => {
       mic().click();
     });
@@ -407,9 +494,9 @@ describe("micrófono del Contador", () => {
     expect(fetches.some((url) => url.includes("/api/chat"))).toBe(false);
   });
 
-  test("el fallback del navegador sigue siendo la captura activa y se puede parar", async () => {
+  test("el fallback del servidor avisa y no deja la captura abierta", async () => {
     sttBody = { ok: false, fallback: true };
-    render("xai");
+    render("xai", false);
     writeDraft("borrador");
     await act(async () => {
       mic().click();
@@ -420,23 +507,16 @@ describe("micrófono del Contador", () => {
       recorders[0]?.finish();
     });
     await flush();
-    expect(engines).toHaveLength(1);
-    expect(mic().textContent).toMatch(/Detener grabación/);
-    await act(async () => {
-      mic().click();
-    });
-    await flush();
-    expect(engines[0]?.aborted).toBe(true);
-    expect(engines).toHaveLength(1);
-    expect(recorders).toHaveLength(1);
+    expect(host.textContent).toContain("No pude transcribir en el servidor");
     expect(composer().value).toBe("borrador");
     expect(fetches.some((url) => url.includes("/api/chat"))).toBe(false);
     expect(tracks.every((item) => item.stopped)).toBe(true);
+    expect(mic().textContent).toMatch(/Micrófono/);
   });
 
-  test("sin permiso de xAI no cae al otro idioma", async () => {
+  test("sin permiso de grabación no arranca el servidor", async () => {
     denyMic = true;
-    render("xai");
+    render("xai", false);
     await act(async () => {
       mic().click();
     });
@@ -447,29 +527,8 @@ describe("micrófono del Contador", () => {
     expect(fetches).toEqual([]);
   });
 
-  test("si el servidor pide el navegador, un permiso denegado no reintenta el idioma", async () => {
-    sttBody = { ok: false, fallback: true };
-    render("xai");
-    await act(async () => {
-      mic().click();
-    });
-    await flush();
-    await act(async () => {
-      mic().click();
-      recorders[0]?.finish();
-    });
-    await flush();
-    expect(engines).toHaveLength(1);
-    await act(async () => {
-      engines[0]?.onerror?.({ error: "not-allowed" });
-    });
-    await flush();
-    expect(engines).toHaveLength(1);
-    expect(fetches.some((url) => url.includes("/api/chat"))).toBe(false);
-  });
-
-  test("desmontar durante xAI no transcribe el audio tardío", async () => {
-    render("xai");
+  test("desmontar durante la grabación no transcribe el audio tardío", async () => {
+    render("xai", false);
     writeDraft("borrador");
     await act(async () => {
       mic().click();

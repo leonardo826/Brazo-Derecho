@@ -6,7 +6,7 @@ import { APPROVED_PORTAL_NOTE, vaultContext } from "@/lib/chat/accountant";
 import { agentTurnContext } from "@/lib/chat/agent-context";
 import { chatInstructions, chatSurface, outputBudget, type ChatAgentId } from "@/lib/chat/agents";
 import { capFuentes, sourceLimitFor } from "@/lib/chat/answer";
-import { billedToolUse } from "@/lib/chat/tools";
+import { billedToolUse, turnWebSearch } from "@/lib/chat/tools";
 import { XaiApiError } from "@/lib/xai/live";
 import type { ChatClientEvent } from "@/lib/chat/public";
 import type { PreparedFile } from "@/lib/chat/files";
@@ -125,7 +125,7 @@ async function* streamModel(input: {
   const prepared = prepareModelTurn(history, vault);
   const surface = chatSurface(input.agent);
   const pace = outputBudget(input.agent, replyPace(latest));
-  const webSearch = surface.webSearch;
+  const webSearch = turnWebSearch(input.agent, pace, latest);
   let imageRoom = 0;
   if (surface.images) {
     const usedImages = await usedThisMonth(input.organizationId, "IMAGES");
