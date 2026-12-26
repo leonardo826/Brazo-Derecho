@@ -76,14 +76,14 @@ Tiene que responder 401.
 
 ## 2. Enrolar
 
-En un puesto con el repo, `DATABASE_URL` y `CREDENTIALS_MASTER_KEY`. La empresa tiene que estar marcada `isQa` y no suspendida. Quien enrola es dueño (`OWNER`) o un admin de plataforma (`ADMIN_EMAILS`).
+En un puesto con el repo, `DATABASE_URL` y `CREDENTIALS_MASTER_KEY`. La empresa no puede estar suspendida. Una empresa real entra si `COMPUTER_FEATURE_ENABLED=true` y su id está en `COMPUTER_ENABLED_ORGS`; no hace falta marcarla `isQa`. Las cuentas sintéticas `isQa` siguen pudiendo enrolarse para las pruebas. Quien enrola es dueño (`OWNER`) o un admin de plataforma (`ADMIN_EMAILS`). Para asignar un VPS a una empresa real, sin marcar `isQa`, usa `scripts/enroll-org-computer.ts`.
 
 ```sql
 select u.id as user_id, o.id as organization_id
 from "User" u
 join "Membership" m on m."userId" = u.id
 join "Organization" o on o.id = m."organizationId"
-where m.role = 'OWNER' and o."isQa" = true and o."suspendedAt" is null;
+where m.role = 'OWNER' and o."suspendedAt" is null;
 ```
 
 Copia `/root/iabot-token-new` a ese puesto por `scp`, con modo `0600`. El comando lee el token por stdin. No lo exportes y no lo pongas en los argumentos.
