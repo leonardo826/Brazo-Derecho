@@ -1,4 +1,6 @@
+import { after } from "next/server";
 import { requireApiSession } from "@/lib/api-session";
+import { logEvent } from "@/lib/log";
 import { recordMeter } from "@/lib/meter-store";
 import { consumeRateLimit } from "@/lib/rate-limit";
 import { proxySpeechToText } from "@/lib/xai/audio";
@@ -31,12 +33,22 @@ export async function POST(request: Request) {
   return proxySpeechToText({
     audio,
     filename: audio.name || "nota.webm",
-    record: (meter) =>
-      recordMeter({
-        organizationId: session.organizationId,
-        kind: "CHAT",
-        model: meter.model,
-        tokens: meter.tokens,
-      }),
+    record: (meter) => {
+      const save = () =>
+        recordMeter({
+          organizationId: session.organizationId,
+          kind: "CHAT",
+          model: meter.model,
+          tokens: meter.tokens,
+        }).catch(() => {
+          logEvent("voz.uso", { ok: false, model: meter.model });
+        });
+      try {
+        after(save);
+      } catch {
+        void save();
+      }
+      return Promise.resolve();
+    },
   });
 }

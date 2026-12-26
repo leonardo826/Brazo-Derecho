@@ -74,6 +74,29 @@ describe("voz por el servidor", () => {
     expect(record).toHaveBeenCalledOnce();
   });
 
+  test("la transcripción no espera a que termine el registro de uso", async () => {
+    let release: (() => void) | undefined;
+    const record = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ text: "hola", duration: 1 }));
+    const started = Date.now();
+    const response = await proxySpeechToText({
+      audio: new Blob(["audio"]),
+      filename: "nota.webm",
+      env,
+      fetchImpl,
+      record,
+    });
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(await response.json()).toEqual({ ok: true, texto: "hola" });
+    expect(record).toHaveBeenCalledOnce();
+    release?.();
+  });
+
   test("la voz sale por el proxy, en español, y un fallo no filtra la clave", async () => {
     expect(ttsRequestBody("Hola")).toMatchObject({ voice_id: "eve", language: "es-MX", text: "Hola" });
     const record = vi.fn(async (meter: { model: string }) => {

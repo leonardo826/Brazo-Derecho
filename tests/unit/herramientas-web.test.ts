@@ -3,7 +3,8 @@ import { capFuentes, composeAnswer, dropProgressNarration, isImagePayload, sourc
 import { normalizeSections } from "@/lib/chat/markdown";
 import { chatInstructions, chatSurface } from "@/lib/chat/agents";
 import { accountantChatInstructions } from "@/lib/chat/accountant";
-import { billedToolUse, messageAsksImage, messageNeedsWeb, readToolReport, toolsForAgent } from "@/lib/chat/tools";
+import { billedToolUse, messageAsksImage, messageNeedsWeb, readToolReport, toolsForAgent, turnWebSearch } from "@/lib/chat/tools";
+import { replyPace } from "@/lib/chat/pace";
 import { LiveXaiClient, requestTools, xaiErrorDetail } from "@/lib/xai/live";
 import { mapXaiStreamEvent } from "@/lib/xai/parse";
 import { USAGE_PRESETS } from "@/lib/pricing";
@@ -28,6 +29,14 @@ describe("herramientas de la web", () => {
     expect(toolsForAgent("MARKETING", 20).map((tool) => tool.type)).toEqual(["web_search", "image_generation"]);
     expect(toolsForAgent("MARKETING", 0).map((tool) => tool.type)).toEqual(["web_search"]);
     expect(toolsForAgent("ACCOUNTING", 20).some((tool) => tool.type === "image_generation")).toBe(false);
+  });
+
+  test("una charla simple no enciende la búsqueda y un sitio o un dato vigente sí", () => {
+    expect(turnWebSearch("ACCOUNTING", replyPace("hola"), "hola")).toBe(false);
+    expect(turnWebSearch("ACCOUNTING", replyPace("Resume el IVA en dos frases"), "Resume el IVA en dos frases")).toBe(false);
+    expect(turnWebSearch("ACCOUNTING", replyPace("¿Cuándo vence el F29 este mes?"), "¿Cuándo vence el F29 este mes?")).toBe(true);
+    expect(turnWebSearch("MARKETING", replyPace("Entra a www.tecna-zinc.cl y resume qué venden"), "Entra a www.tecna-zinc.cl y resume qué venden")).toBe(true);
+    expect(turnWebSearch("WHATSAPP", replyPace("Busca el horario publicado"), "Busca el horario publicado")).toBe(true);
   });
 
   test("el cliente manda web_search e image_generation, y no manda x_search", async () => {

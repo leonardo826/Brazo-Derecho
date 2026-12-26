@@ -6,7 +6,8 @@ import { useCsrfToken } from "@/components/csrf-field";
 import { chatSurface, type ChatAgentId } from "@/lib/chat/agents";
 import { ChatMarkdown } from "@/components/chat-markdown";
 import { isAbortError } from "@/lib/chat/abort";
-import { listenInBrowser } from "@/lib/chat/browser-speech";
+import { browserSpeechSupported, listenLiveInBrowser } from "@/lib/chat/browser-speech";
+import { audioFileName, pickRecorderMime, recorderBlob } from "@/lib/chat/recorder";
 import {
   adoptComposerDraft,
   readComposerDraft,
@@ -42,7 +43,7 @@ function focusComposerIfIdle(box: HTMLTextAreaElement | null, log: HTMLElement |
 type Ear = {
   id: number;
   live: boolean;
-  phase: "acquire" | "record" | "stt" | "browser";
+  phase: "acquire" | "record" | "stt" | "browser" | "live";
   tracks: { stop: () => void }[];
   stopDevice: () => void;
 };
@@ -748,40 +749,113 @@ export function AgentChat({
     }
   }
 
-  async function transcribeBrowser(ear: Ear) {
-    ear.phase = "browser";
+  function showSpoken(prefix: string, spoken: string) {
+    const next = prefix ? (spoken ? `${prefix} ${spoken}` : prefix) : spoken;
+    updateComposer(next.slice(0, 4000));
+  }
+
+  function canRecordOnServer() {
+    return Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
+  }
+
+  async function transcribeLive(ear: Ear) {
+    ear.phase = "live";
     if (mountedRef.current) setRecording(true);
+    const prefix = draftText.current;
+    let heard = "";
     for (const lang of ["es-CL", "es-ES"] as const) {
-      if (!owns(ear)) return;
-      const session = listenInBrowser(lang);
+      if (!owns(ear)) return "abort" as const;
+      const session = listenLiveInBrowser(lang, (text) => {
+        if (!owns(ear)) return;
+        heard = text;
+        showSpoken(prefix, text);
+      });
       if (!session) continue;
       const stopThis = () => session.stop();
       ear.stopDevice = stopThis;
       stopRecord.current = stopThis;
       if (!owns(ear)) {
-        session.stop();
-        return;
+        session.abort();
+        return "abort" as const;
       }
       try {
         const text = await session.result;
-        if (!owns(ear)) return;
-        if (text) {
-          appendComposer(text);
-          return;
-        }
+        if (!owns(ear)) return "abort" as const;
+        const spoken = (text || heard).trim();
+        if (spoken) showSpoken(prefix, spoken);
+        return "ok" as const;
       } catch (error) {
-        if (!owns(ear)) return;
+        if (!owns(ear)) return "abort" as const;
         const reason = error instanceof Error ? error.message : "";
-        if (reason === "abort") return;
+        if (reason === "abort") return "abort" as const;
         if (reason === "denied") {
           setNotice(CHAT_ERROR.voz);
-          return;
+          return "denied" as const;
+        }
+        if (heard.trim()) {
+          showSpoken(prefix, heard);
+          return "ok" as const;
         }
       } finally {
         if (stopRecord.current === stopThis) stopRecord.current = null;
       }
     }
-    if (owns(ear)) setNotice(CHAT_ERROR.voz);
+    return "failed" as const;
+  }
+
+  async function transcribeServer(ear: Ear) {
+    if (!canRecordOnServer()) return false;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    ear.tracks.push(...stream.getTracks());
+    if (!owns(ear)) {
+      closeTracks(ear);
+      return false;
+    }
+    const mime = pickRecorderMime();
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (clip) => {
+      if (clip.data.size) chunks.push(clip.data);
+    };
+    const stopped = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => {
+        resolve(recorderBlob(chunks, recorder.mimeType || mime));
+      };
+    });
+    const stopThis = () => {
+      try {
+        recorder.stop();
+      } catch {
+        // Ya estaba detenida.
+      }
+    };
+    ear.stopDevice = stopThis;
+    stopRecord.current = stopThis;
+    ear.phase = "record";
+    recorder.start();
+    const blob = await stopped;
+    closeTracks(ear);
+    if (!owns(ear)) return false;
+    ear.phase = "stt";
+    const type = blob.type || mime || "audio/webm";
+    const file = new File([blob], audioFileName(type), { type });
+    const form = new FormData();
+    form.set("audio", file);
+    const response = await fetch("/api/voz/stt", {
+      method: "POST",
+      headers: { [CSRF_HEADER]: csrf },
+      body: form,
+    });
+    if (!owns(ear)) return false;
+    const body = (await response.json().catch(() => ({}))) as { ok?: boolean; texto?: string; fallback?: boolean; error?: string };
+    if (!owns(ear)) return false;
+    if (body.ok && body.texto) {
+      appendComposer(body.texto);
+      return true;
+    }
+    if (body.fallback || !response.ok) return false;
+    setNotice(CHAT_ERROR[body.error ?? ""] ?? CHAT_ERROR.voz);
+    return true;
   }
 
   async function toggleMic() {
@@ -805,64 +879,24 @@ export function AgentChat({
     setNotice("");
     setRecording(true);
     try {
-      if (voiceMode === "navegador" || !navigator.mediaDevices?.getUserMedia) {
-        await transcribeBrowser(ear);
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      ear.tracks.push(...stream.getTracks());
-      if (!owns(ear)) {
-        closeTracks(ear);
-        return;
-      }
-      const mime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
-      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      const chunks: Blob[] = [];
-      recorder.ondataavailable = (clip) => {
-        if (clip.data.size) chunks.push(clip.data);
-      };
-      const stopped = new Promise<Blob>((resolve) => {
-        recorder.onstop = () => {
-          resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
-        };
-      });
-      const stopThis = () => {
-        try {
-          recorder.stop();
-        } catch {
-          // Ya estaba detenida.
+      if (browserSpeechSupported()) {
+        const live = await transcribeLive(ear);
+        if (live === "ok" || live === "denied" || live === "abort" || !owns(ear)) return;
+        if (canRecordOnServer()) {
+          await transcribeServer(ear);
+          return;
         }
-      };
-      ear.stopDevice = stopThis;
-      stopRecord.current = stopThis;
-      ear.phase = "record";
-      recorder.start();
-      const blob = await stopped;
-      closeTracks(ear);
-      if (!owns(ear)) return;
-      ear.phase = "stt";
-      const form = new FormData();
-      form.set("audio", blob, "nota.webm");
-      const response = await fetch("/api/voz/stt", {
-        method: "POST",
-        headers: { [CSRF_HEADER]: csrf },
-        body: form,
-      });
-      if (!owns(ear)) return;
-      const body = (await response.json().catch(() => ({}))) as { ok?: boolean; texto?: string; fallback?: boolean; error?: string };
-      if (!owns(ear)) return;
-      if (body.ok && body.texto) {
-        appendComposer(body.texto);
+        setNotice(CHAT_ERROR.voz);
         return;
       }
-      if (body.fallback || !response.ok) {
-        if (!owns(ear)) return;
+      if (canRecordOnServer()) {
+        const sent = await transcribeServer(ear);
+        if (sent || !owns(ear)) return;
         setVoiceMode("navegador");
         setNotice("No pude transcribir en el servidor. Habla de nuevo: uso el micrófono del navegador.");
-        await transcribeBrowser(ear);
         return;
       }
-      setNotice(CHAT_ERROR[body.error ?? ""] ?? CHAT_ERROR.voz);
+      setNotice(CHAT_ERROR.voz);
     } catch {
       if (owns(ear)) setNotice(CHAT_ERROR.voz);
     } finally {

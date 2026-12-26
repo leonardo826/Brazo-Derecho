@@ -1,3 +1,4 @@
+import { logEvent } from "@/lib/log";
 import type { TokenUsage } from "@/lib/pricing";
 
 export const STT_MODEL = "grok-voice-transcribe-2.0";
@@ -53,6 +54,13 @@ export function silenceWav() {
 
 type RecordMeter = (input: { model: string; tokens: TokenUsage }) => Promise<unknown>;
 
+function rememberUsage(record: RecordMeter | undefined, meter: { model: string; tokens: TokenUsage }) {
+  if (!record) return;
+  void Promise.resolve(record(meter)).catch(() => {
+    logEvent("voz.uso", { ok: false, model: meter.model });
+  });
+}
+
 export async function transcribeWithXai(input: {
   apiKey: string;
   baseUrl: string;
@@ -96,7 +104,7 @@ export async function proxySpeechToText(input: {
       filename: input.filename,
       fetchImpl: input.fetchImpl,
     });
-    await input.record?.({
+    rememberUsage(input.record, {
       model: STT_MODEL,
       tokens: audioMeterTokens({ durationSec: result.durationSec, characters: result.text.length }),
     });
