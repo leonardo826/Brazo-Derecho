@@ -65,7 +65,7 @@ USAGE_COMPUTER_USD=""
 | `XAI_API_KEY` o `XAI_MODE=mock` | Simulador. No hay red hacia xAI. |
 | `FLOW_API_KEY` o `FLOW_SECRET_KEY` | La prueba de 14 días se activa en el panel. «Activar plan» abre el pago simulado «Pago de prueba» y no hay cobro. |
 | `FLOW_API_URL` | Sandbox: `https://sandbox.flow.cl/api`. En real tiene que ser `https://www.flow.cl/api`. |
-| `MERCADOPAGO_ACCESS_TOKEN` | Mismo pago de prueba que sin Flow. No se llama a `api.mercadopago.com`. |
+| `MERCADOPAGO_ACCESS_TOKEN` | Mismo pago de prueba que sin Flow. No se llama a `api.mercadopago.com`. Con token y sin Flow, `/panel/pago` cobra con Mercado Pago. |
 | `MERCADOPAGO_WEBHOOK_SECRET` | `POST /api/mercadopago/webhook` responde 503 y no procesa avisos. |
 | `MERCADOPAGO_PUBLIC_KEY` | No cambia el cobro. El servidor crea la suscripción con el access token. |
 | `MERCADOPAGO_TEST_PAYER_EMAIL` | `payer_email` es el correo de la sesión. Con un token que no empieza con `TEST-` la variable no se usa. |

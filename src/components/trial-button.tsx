@@ -3,6 +3,7 @@ import { activateTrialAction, cancelSubscriptionAction } from "@/app/actions/sub
 import { CsrfField } from "@/components/csrf-field";
 import { SubscriptionBadge } from "@/components/subscription-status";
 import { flowIsConfigured } from "@/lib/flow/client";
+import { mercadoPagoIsPreferred } from "@/lib/payments/mode";
 import { isSubscriptionOpen, TRIAL_DAYS } from "@/lib/subscription";
 
 type SubscriptionView = {
@@ -30,22 +31,29 @@ export function SubscribeActions({
     );
   }
   const flow = flowIsConfigured();
+  const mercadoPago = mercadoPagoIsPreferred();
   const open = isSubscriptionOpen(subscription);
   const needsCard = Boolean(flow && subscription?.status === "TRIAL" && !subscription.flowSubscriptionId);
+  const pagoHref = `/panel/pago?agente=${encodeURIComponent(agent)}&volver=${encodeURIComponent(back)}`;
   let label = `Activar prueba de ${TRIAL_DAYS} días`;
   if (needsCard) label = "Registrar tarjeta en Flow";
   else if (flow && !subscription) label = `Empezar prueba de ${TRIAL_DAYS} días`;
   else if (flow) label = "Suscribir con Flow";
+  else if (mercadoPago && subscription) label = "Pagar con Mercado Pago";
 
   return (
     <div className="stack">
       <SubscriptionBadge subscription={subscription} />
       {open && !needsCard ? (
         !flow && subscription?.status === "TRIAL" ? (
-          <Link className="button-link small" href={`/panel/pago?agente=${encodeURIComponent(agent)}&volver=${encodeURIComponent(back)}`}>
-            Activar plan
+          <Link className="button-link small" href={pagoHref}>
+            {mercadoPago ? "Pagar con Mercado Pago" : "Activar plan"}
           </Link>
         ) : null
+      ) : mercadoPago && subscription ? (
+        <Link className="button-link small" href={pagoHref}>
+          Pagar con Mercado Pago
+        </Link>
       ) : (
         <form action={activateTrialAction}>
           <CsrfField />

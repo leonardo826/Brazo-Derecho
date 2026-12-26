@@ -7,6 +7,7 @@ import { FlowApiError, flowIsConfigured } from "@/lib/flow/client";
 import { activateMockPlan } from "@/lib/flow/mock-checkout";
 import { MercadoPagoApiError, mercadoPagoIsConfigured } from "@/lib/mercadopago/client";
 import { paymentReturnPath, safePanelPath } from "@/lib/paths";
+import { defaultPaymentProvider, mercadoPagoIsPreferred } from "@/lib/payments/mode";
 import { getPaymentProvider } from "@/lib/payments/registry";
 import { prisma } from "@/lib/prisma";
 import { organizationIsQa, QaSinCobroError } from "@/lib/qa-account";
@@ -22,7 +23,7 @@ export async function activateTrialAction(formData: FormData) {
   await assertOwnOrganizationActive(session.organizationId, back);
   const agentRaw = String(formData.get("agent") ?? "");
   if (!isAgentId(agentRaw)) redirect(`${back}?error=datos`);
-  const providerParsed = paymentProviderSchema.safeParse(String(formData.get("provider") ?? "flow"));
+  const providerParsed = paymentProviderSchema.safeParse(String(formData.get("provider") ?? defaultPaymentProvider()));
   if (!providerParsed.success) redirect(`${back}?error=datos`);
   if (await organizationIsQa(session.organizationId)) redirect(withNotice(back, "ok", "qa_sin_cobro"));
   const provider = providerParsed.data;
@@ -145,9 +146,9 @@ export async function confirmMockPaymentAction(formData: FormData) {
     ? `/panel/pago?agente=${encodeURIComponent(agentRaw)}&volver=${encodeURIComponent(back)}`
     : "/panel/pago";
   await guardMutation(formData, checkout);
-  const providerParsed = paymentProviderSchema.safeParse(String(formData.get("provider") ?? "flow"));
+  const providerParsed = paymentProviderSchema.safeParse(String(formData.get("provider") ?? defaultPaymentProvider()));
   if (!providerParsed.success) redirect(withNotice(checkout, "error", "datos"));
-  const provider = providerParsed.data;
+  const provider = mercadoPagoIsPreferred() ? "mercadopago" : providerParsed.data;
   if (provider === "flow" && flowIsConfigured()) redirect(`${back}?error=flow`);
   const session = await requireSession();
   await assertOwnOrganizationActive(session.organizationId, back);
